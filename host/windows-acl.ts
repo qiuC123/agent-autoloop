@@ -1,7 +1,7 @@
-// Bootstrap an empty private scratch directory before compiling; never execute a shared cached binary.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 
 const system = (program: string) => path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", program);
@@ -33,27 +33,41 @@ export function windowsUserSid() {
 let executable: string | undefined;
 export function aclHelper() {
   if (executable) return executable;
-  const home = process.env.AGENT_AUTOLOOP_HOME;
-  const directory = mkdtempSync(path.join(home && existsSync(home) ? home : tmpdir(), "autoloop-acl-"));
+  const directory = path.resolve(
+    process.env.AGENT_AUTOLOOP_HOME ?? path.join(homedir(), ".agent-autoloop"),
+    "acl-cache",
+  );
+  const source = readFileSync(path.join(import.meta.dirname, "windows-acl.cs"));
+  const hash = createHash("sha256").update(source).digest("hex");
+  const output = path.join(directory, `acl-${hash}.exe`);
+  mkdirSync(directory, { recursive: true });
+  if (!lstatSync(directory).isDirectory()) throw new Error("ACL 缓存路径必须是普通目录");
+  const ready = () => {
+    const file = lstatSync(output, { throwIfNoEntry: false });
+    if (file && !file.isFile()) throw new Error("ACL 缓存程序必须是普通文件");
+    return !!file;
+  };
+  if (ready()) return (executable = output);
+  runAclCommand(system("icacls.exe"), [directory, "/inheritance:r", "/grant:r", `*${windowsUserSid()}:(OI)(CI)F`]);
+  // A process crash releases the SQLite lock, even if it never gets to clean up its staging files.
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite")!;
+  using lock = new DatabaseSync(path.join(directory, "compile.db"), { timeout: 65_000 });
+  lock.exec("BEGIN IMMEDIATE");
+  if (ready()) return (executable = output);
+  const staging = path.join(directory, `compile-${randomUUID()}`);
   try {
-    runAclCommand(system("icacls.exe"), [directory, "/inheritance:r", "/grant:r", `*${windowsUserSid()}:(OI)(CI)F`]);
     const compiler = ["Framework64", "Framework"]
       .map((framework) =>
         path.join(process.env.SystemRoot ?? "C:\\Windows", "Microsoft.NET", framework, "v4.0.30319", "csc.exe"),
       )
       .find(existsSync);
     if (!compiler) throw new Error("Windows 需要系统自带的 .NET Framework 4.x 编译器");
-    const output = path.join(directory, "acl.exe");
-    runAclCommand(compiler, [
-      "/nologo",
-      "/target:exe",
-      `/out:${output}`,
-      path.join(import.meta.dirname, "windows-acl.cs"),
-    ]);
-    process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
+    writeFileSync(`${staging}.cs`, source, { flag: "wx" });
+    runAclCommand(compiler, ["/nologo", "/target:exe", `/out:${staging}.exe`, `${staging}.cs`]);
+    renameSync(`${staging}.exe`, output);
     return (executable = output);
-  } catch (error) {
-    rmSync(directory, { recursive: true, force: true });
-    throw error;
+  } finally {
+    rmSync(`${staging}.cs`, { force: true });
+    rmSync(`${staging}.exe`, { force: true });
   }
 }

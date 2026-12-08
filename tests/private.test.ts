@@ -24,7 +24,7 @@ function protectInNewProcess(file: string, directory: boolean) {
     const original = cp.execFileSync;
     cp.execFileSync = (program, args, options) => {
       const output = original(program, args, options);
-      if (program.endsWith('acl.exe')) process.stdout.write(output);
+      if (/[\\\\/]acl-[a-f0-9]{64}\\.exe$/i.test(program)) process.stdout.write(output);
       return output;
     };
     syncBuiltinESMExports();
@@ -244,7 +244,7 @@ test("a transient ACL timeout retries once with a 30 second deadline", { skip: p
   const original = cp.execFileSync;
   let attempts = 0;
   const mocked = t.mock.method(cp, "execFileSync", ((program: string, args: string[], options: any) => {
-    if (program.endsWith("acl.exe") && args[0] === join(home, "acl-retry")) {
+    if (/[\\/]acl-[a-f0-9]{64}\.exe$/i.test(program) && args[0] === join(home, "acl-retry")) {
       attempts++;
       assert.equal(options.timeout, 30_000);
       if (attempts === 1) throw Object.assign(new Error("synthetic ACL timeout"), { code: "ETIMEDOUT" });

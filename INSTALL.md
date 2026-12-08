@@ -53,6 +53,18 @@ Windows 的接单子进程初始化超过 300 秒或处理进度心跳中断超�
 
 安装器和中台启动时都会把数据目录设为 `0700`，Windows 则设置只有当前用户可访问的 ACL，包括已有目录，保护数据库、密钥及控制记录；本轮 Agent 资料目录按下文单独授权。运行时 ACL 使用系统 .NET 编译的私有辅助程序，身份查询、编译目录保护、编译及权限设置每次限 30 秒，仅超时重试一次；本轮准备失败交回 failed，不继续写秘密，不再为 ACL 启动 PowerShell。密钥文件在 POSIX 是 `0600`，Windows 同样限制当前用户。升级后同步重启中台与接单程序；新版 `status` 使用中台提供的费用汇总。
 
+Windows 辅助程序按源码哈希保存在数据目录的 `acl-cache` 下，供同一安装的各进程复用。自定义 `AGENT_AUTOLOOP_HOME` 时，应放在当前用户控制的位置，确保其他普通用户无法替换数据目录或其中的文件。
+
+旧版强制退出可能遗留 `autoloop-acl-*` 目录。确认使用该数据目录的旧版中台、接单程序和命令行已全部退出后，可用 PowerShell 一次性清理。使用自定义数据目录时，把命令中的路径换成实际路径。
+
+```powershell
+$aclHome = (Resolve-Path -LiteralPath (Join-Path $env:USERPROFILE '.agent-autoloop') -ErrorAction Stop).ProviderPath
+Get-ChildItem -LiteralPath $aclHome -Directory | Where-Object {
+    $_.Name -cmatch '^autoloop-acl-[A-Za-z0-9]{6}$' -and
+    -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+} | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
+```
+
 未封存的旧库升级时，投影指纹变化会触发全量重建。正常启动复用已持久化的投影。已封存库同时需要配套检查点，整理和升级流程见下文。
 
 使用回执 `ask` / `notice` 的 `continue: true` 前，同步升级中台和接单程序，旧版本会拒绝该字段。它可续用同事项同 key 最新卡，重新开放或切换类型；旧回执不变，回答历史由原事实日志重建投影，不写数据迁移。

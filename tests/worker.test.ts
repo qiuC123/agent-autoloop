@@ -24,6 +24,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { test } from "node:test";
 import { setup } from "./helpers.ts";
+import { aclHelperExecutable } from "./private.ts";
 
 const home = setup("worker");
 const folder = join(home, "project");
@@ -171,7 +172,7 @@ for (const stage of ["run", "context"]) {
       const original = cp.execFileSync;
       let attempts = 0;
       const mocked = t.mock.method(cp, "execFileSync", ((program: string, args: string[], options: any) => {
-        if (program.endsWith("acl.exe") && args[0] === target) {
+        if (aclHelperExecutable.test(program) && args[0] === target) {
           attempts++;
           throw Object.assign(new Error("设置本轮私有目录失败：synthetic ACL timeout"), { code: "ETIMEDOUT" });
         }

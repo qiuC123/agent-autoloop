@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { startupTrial } from "../scripts/worker-startup.ts";
+import { aclHelperExecutable } from "./private.ts";
 
 test(
   "embedded worker starts after a fresh setup and an immediate hard restart",
@@ -55,7 +56,8 @@ for (const fault of ["loading", "preparation", "native", "acl-retry", "poll", "h
           const original = cp.execFileSync;
           let calls = 0;
           cp.execFileSync = (...args) => {
-            if (String(args[0]).endsWith('acl.exe') && calls++ === 0) {
+            if (${aclHelperExecutable}.test(String(args[0])) && calls++ === 0) {
+              process.stderr.write('synthetic ACL timeout injected\\n');
               Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3500);
               throw Object.assign(new Error('synthetic ACL timeout'), {code: 'ETIMEDOUT'});
             }
@@ -91,7 +93,7 @@ for (const fault of ["loading", "preparation", "native", "acl-retry", "poll", "h
         0,
         pathToFileURL(preload).href,
         true,
-        fault === "healthy" || fault === "retry" ? 13_000 : fault === "acl-retry" ? 8000 : 30_000,
+        fault === "healthy" || fault === "retry" ? 13_000 : fault === "acl-retry" ? 15_000 : 30_000,
       );
       if (fault !== "exit" && fault !== "error") assert.equal(result.responsive, true, JSON.stringify(result));
       if (fault === "poll" || fault === "healthy" || fault === "acl-retry")
@@ -99,6 +101,7 @@ for (const fault of ["loading", "preparation", "native", "acl-retry", "poll", "h
       if (fault === "healthy" || fault === "retry" || fault === "acl-retry") {
         assert.equal(result.exitCode, null, JSON.stringify(result));
         if (fault === "retry") assert.match(result.output, /synthetic unreachable hub/);
+        if (fault === "acl-retry") assert.match(result.output, /synthetic ACL timeout injected/);
         return;
       }
       assert.notEqual(result.exitCode, null, `up silently stayed alive: ${JSON.stringify(result)}`);

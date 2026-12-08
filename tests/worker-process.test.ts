@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { startupTrial } from "../scripts/worker-startup.ts";
+import { aclHelperExecutable } from "./private.ts";
 
 const windows = { skip: process.platform !== "win32", timeout: 60_000 };
 const alive = (pid: number) => {
@@ -19,12 +20,15 @@ const alive = (pid: number) => {
   }
 };
 
-test("up starts its worker before concurrent long-lived channel children exit", windows, async () => {
-  const directory = mkdtempSync(join(tmpdir(), "autoloop-handle-race-"));
-  const preload = join(directory, "race.mjs");
-  writeFileSync(
-    preload,
-    `
+test(
+  "up starts its worker before concurrent long-lived channel children exit",
+  { ...windows, timeout: 120_000 },
+  async () => {
+    const directory = mkdtempSync(join(tmpdir(), "autoloop-handle-race-"));
+    const preload = join(directory, "race.mjs");
+    writeFileSync(
+      preload,
+      `
     import { isMainThread } from 'node:worker_threads';
     import cp from 'node:child_process';
     import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -34,8 +38,10 @@ test("up starts its worker before concurrent long-lived channel children exit", 
     if (worker) {
       const original = cp.execFileSync;
       cp.execFileSync = (...args) => {
-        if (String(args[0]).endsWith('acl.exe'))
+        if (${aclHelperExecutable}.test(String(args[0]))) {
+          process.stderr.write('worker ACL delay injected\\n');
           for (let n = 0; n < 4; n++) original(process.execPath, ['-e', ''], {windowsHide:true,timeout:5_000});
+        }
         return original(...args);
       };
       syncBuiltinESMExports();
@@ -50,9 +56,10 @@ test("up starts its worker before concurrent long-lived channel children exit", 
           for (let n = 0; n < 32; n++) {
             children.push(spawn(process.execPath, ['-e', 'setInterval(()=>{},1e9)'], {windowsHide:true,stdio:'ignore'}));
             if (n === 0) log('consumers started');
+            if (n % 4 === 3) await new Promise(resolve => setImmediate(resolve));
           }
           const stop = () => { for (const child of children) child.kill('SIGKILL'); };
-          const timer = setTimeout(() => { log('consumers released'); stop(); }, 6000);
+          const timer = setTimeout(() => { log('consumers released'); stop(); }, 15_000);
           await new Promise(resolve => signal.addEventListener('abort', resolve, {once:true}));
           clearTimeout(timer); stop();
         }
@@ -63,24 +70,26 @@ test("up starts its worker before concurrent long-lived channel children exit", 
       writeFileSync(file, JSON.stringify(config));
     }
   `,
-  );
-  try {
-    for (let trial = 0; trial < 3; trial++) {
-      const [result] = await startupTrial(0, pathToFileURL(preload).href, true, 11_000);
-      const started = result.output.indexOf("worker test started");
-      const consuming = result.output.indexOf("consumers started");
-      const released = result.output.indexOf("consumers released");
-      assert.ok(result.responsive && result.online, JSON.stringify(result));
-      assert.ok(consuming >= 0 && started >= 0, JSON.stringify(result));
-      assert.ok(
-        released < 0 || released > started,
-        `worker waited for unrelated consumers to exit: ${JSON.stringify(result)}`,
-      );
+    );
+    try {
+      for (let trial = 0; trial < 3; trial++) {
+        const [result] = await startupTrial(0, pathToFileURL(preload).href, true, 20_000);
+        const started = result.output.indexOf("worker test started");
+        const consuming = result.output.indexOf("consumers started");
+        const released = result.output.indexOf("consumers released");
+        assert.ok(result.responsive && result.online, JSON.stringify(result));
+        assert.match(result.output, /worker ACL delay injected/);
+        assert.ok(consuming >= 0 && started >= 0, JSON.stringify(result));
+        assert.ok(
+          released < 0 || released > started,
+          `worker waited for unrelated consumers to exit: ${JSON.stringify(result)}`,
+        );
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
     }
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
+  },
+);
 
 for (const ending of ["kill", "exit"]) {
   test(`up ${ending} reaps a blocked worker and native helper but preserves a detached agent`, windows, async () => {

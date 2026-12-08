@@ -89,9 +89,9 @@ Local Windows / Node 24.14.0 verification used an isolated home, a randomly name
 
 ## ACL 与同步调用
 
-`private.ts` 不再启动 PowerShell，改用 `host/windows-acl.cs`：每个进程首次使用时在随机私有目录编译一次，随后复用可执行文件。使用系统 .NET Framework 4.x，无新增运行时依赖；不执行跨进程共享的缓存程序。编译目录先用系统 `whoami.exe` 取得 SID，再用 `icacls.exe` 去掉继承、只授权当前用户；目录原本为空。正常退出删除编译目录，临时测试 home 的最终清理也包含强杀留下的目录。
+`private.ts` 使用系统 .NET Framework 4.x 编译的 `host/windows-acl.cs`。各进程按源码 SHA-256 复用数据目录中的 `acl-cache/acl-<hash>.exe`。首次编译前用 `whoami.exe` 取得 SID，再用 `icacls.exe` 去掉缓存目录的继承权限、仅授权当前用户。SQLite 文件锁让同时启动的进程只编译一次，进程结束时系统释放锁。编译成功后把同目录的暂存 exe 原子改名，其他进程只会看到完整文件。清理旧版随机目录的命令见 [安装说明](../INSTALL.md)。
 
-辅助程序沿用原来的 .NET DACL 操作：目录/文件关闭继承、仅本人完全控制；重写已有文件前移除显式外部授权；只给已验证的 sandbox 用户 SID 本轮资料的读或读写权限，恢复 `context.json` 继承，撤销共享仍传播到资料文件。不设置 Owner，不要求 `WRITE_OWNER`。直接 `icacls /restore` 的本机普通用户试验返回 1300，不能作为这里替换整个 DACL 的实现；只用它的普通权限命令保护新建空编译目录。[icacls 文档](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/icacls)
+辅助程序沿用原来的 .NET DACL 操作：目录/文件关闭继承、仅本人完全控制；重写已有文件前移除显式外部授权；只给已验证的 sandbox 用户 SID 本轮资料的读或读写权限，恢复 `context.json` 继承，撤销共享仍传播到资料文件。不设置 Owner，不要求 `WRITE_OWNER`。直接 `icacls /restore` 的本机普通用户试验返回 1300，不能作为这里替换整个 DACL 的实现；只用它的普通权限命令保护编译缓存目录。[icacls 文档](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/icacls)
 
 hub 主线程剩余同步子进程都是启动时的私有权限准备：身份查询、编译目录保护、编译和 ACL 操作每次限 30 秒，仅 ETIMEDOUT 重试一次。权限操作失败即报错，不继续写秘密、不把失败目录加入已保护缓存。这些发生在 HTTP 开始接收请求之前；接单循环的 ACL、命令探测和 Job 操作继续留在 worker 子进程。保留同步接口避免把安全检查与后续文件写入拆成可穿插的两步。
 
